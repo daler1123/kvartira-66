@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Квартира 66 м² — 3D</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f2ec,#1d1a17);--ink:light-dark(#2f2a25,#efe7dc);--mute:light-dark(#8a8178,#a99f93);--acc:#a8875f;--chip:light-dark(#fffaf3,#2a2622);--line:light-dark(#e2d9cd,#3a342e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow:hidden}
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;flex-wrap:wrap}
+h1{font-size:clamp(20px,3vw,30px);font-weight:300;line-height:1.05;margin:0;flex:1 1 auto}
+h1 b{font-weight:700;color:var(--acc)}
+.seg{display:flex;background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{border:0;background:none;color:var(--ink);font:500 15px Manrope,sans-serif;padding:0 18px;height:40px;border-radius:999px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#stage{position:relative}
+canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+#load{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);font-size:15px}
+#bar{width:220px;height:3px;background:var(--line);margin:10px auto 0;border-radius:2px;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:var(--acc)}
+#pload{position:absolute;left:50%;top:16px;transform:translateX(-50%);background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:14px;color:var(--ink)}
+#pload[hidden]{display:none}
+#hint{position:absolute;left:20px;bottom:12px;font-size:13px;color:var(--mute);pointer-events:none}
+nav{display:flex;gap:8px;overflow-x:auto;padding:12px 20px 16px;scroll-snap-type:x mandatory;border-top:1px solid var(--line)}
+nav button{flex:none;scroll-snap-align:start;border:1px solid var(--line);background:var(--chip);color:var(--ink);font:500 15px Manrope,sans-serif;height:44px;padding:0 16px;border-radius:12px;cursor:pointer;white-space:nowrap}
+nav button span{color:var(--mute);font-weight:300;margin-left:6px}
+nav button[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Квартира <b>66 м²</b> · тёплый светлый минимализм</h1>
+    <div class="seg" role="group" aria-label="Режим">
+      <button id="m-model" aria-pressed="true">Макет</button>
+      <button id="m-walk" aria-pressed="false">Внутри</button>
+    </div>
+  </header>
+  <div id="stage">
+    <div id="load"><div>Загружаю 3D-модель…<div id="bar"><i></i></div><div id="pct"></div></div></div>
+    <div id="pload" hidden></div>
+    <div id="hint">Крутите пальцем или мышью · щипок или колесо — приблизить</div>
+  </div>
+  <nav id="chips" aria-label="Комнаты"></nav>
+</div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+{
+  // rooms: name, area, centre in Blender plan metres (x, y)
+  const ROOMS = [
+    ["Вся квартира", "", null],
+    ["Кухня-гостиная", "18,1 м²", [8.02, 7.47, 5.2]],
+    ["Спальня 1", "19,7 м²", [1.85, 7.47, 5.4]],
+    ["Спальня 2", "12,6 м²", [5.0, 8.3, 4.4]],
+    ["Холл", "4,2 м²", [5.0, 5.15, 3.6]],
+    ["Прихожая", "7,0 м²", [8.72, 2.25, 4.2]],
+    ["Ванная", "3,1 м²", [5.57, 3.2, 3.0]],
+    ["Душевая", "2,5 м²", [7.17, 3.25, 3.0]],
+  ];
+  // 360° panoramas rendered in Cycles: id, label, point in plan metres (x, y), first heading (deg from the windows, clockwise), first pitch (deg)
+  const PANOS = [
+    ["P01", "Кухня-гостиная от входа", 8.15, 4.60, -5, -6],
+    ["P02", "Кухня", 7.05, 5.25, 60, -10],
+    ["P03", "Гостиная", 8.85, 10.05, 200, -8],
+    ["P04", "Спальня 1", 2.45, 5.65, -40, -8],
+    ["P05", "Спальня 1 у балкона", 2.20, 9.65, 200, -8],
+    ["P06", "Спальня 2", 5.00, 7.10, -20, -8],
+    ["P07", "Холл", 5.00, 5.15, 75, -5],
+    ["P08", "Прихожая", 8.70, 1.55, 0, -5],
+    ["P09", "Ванная", 5.85, 4.10, 210, -18],
+    ["P10", "Душевая", 7.72, 3.45, 320, -12],
+  ];
+  const MODEL_URL = "flat.glb";
+  const CENTER = new THREE.Vector3(4.87, 0, -5.4);
+
+  const stage = document.getElementById("stage");
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.AgXToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  stage.prepend(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const bgColor = () => new THREE.Color(getComputedStyle(document.body).backgroundColor);
+  scene.background = bgColor();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const hemi = new THREE.HemisphereLight(0xfff4e6, 0xd9ccba, 0.7);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff1df, 1.6);
+  sun.position.set(CENTER.x + 6, 14, CENTER.z + 8);
+  sun.target.position.copy(CENTER);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 40 });
+  sun.shadow.bias = -0.0004;
+  scene.add(sun, sun.target);
+
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.03, 200);
+  // panorama sphere: Blender's pano centre looks at the windows (-Z here)
+  const sphereGeo = new THREE.SphereGeometry(40, 96, 48);
+  sphereGeo.scale(-1, 1, 1);
+  const sphere = new THREE.Mesh(sphereGeo, new THREE.MeshBasicMaterial({ toneMapped: false }));
+  sphere.rotation.y = -Math.PI / 2;
+  sphere.visible = false;
+  scene.add(sphere);
+  const maxTex = renderer.capabilities.maxTextureSize;
+  const PANO_DIR = (maxTex >= 6144 && Math.min(screen.width, screen.height) >= 700) ? "pano/" : "pano/s/";
+  const panoCache = new Map();
+  let model = null, panoReq = 0;
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+
+  let ceiling = null, mode = "model", anim = null;
+
+  function size() {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  const ro = new ResizeObserver(size);
+  ro.observe(stage);
+
+  function fly(pos, target, fov, ms = 900) {
+    anim = { p0: camera.position.clone(), t0: controls.target.clone(), f0: camera.fov,
+             p1: pos, t1: target, f1: fov, s: performance.now(), ms };
+  }
+
+  function modelView(i) {
+    const r = ROOMS[i][2];
+    if (!r) {
+      const k = camera.aspect < 1 ? 1.5 : 1;
+      return fly(new THREE.Vector3(CENTER.x + 3.5 * k, 16.5 * k, CENTER.z + 8.5 * k), CENTER.clone(), 45);
+    }
+    const t = new THREE.Vector3(r[0], 0.4, -r[1]);
+    const d = r[2] * (camera.aspect < 1 ? 1.6 : 1.15);
+    fly(new THREE.Vector3(t.x + d * 0.18, 3.15 + d * 1.25, t.z + d * 0.45), t, 45);
+  }
+
+  async function loadPano(id) {
+    if (panoCache.has(id)) return panoCache.get(id);
+    const res = await fetch(PANO_DIR + id + ".jpg");
+    if (!res.ok) throw new Error(res.status);
+    const total = +res.headers.get("Content-Length") || 0, reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      const mb = (got / 1048576).toFixed(1);
+      pload.textContent = total ? `Загружаю панораму… ${mb} из ${(total / 1048576).toFixed(1)} МБ` : `Загружаю панораму… ${mb} МБ`;
+    }
+    const url = URL.createObjectURL(new Blob(parts, { type: "image/jpeg" }));
+    const tex = await new THREE.TextureLoader().loadAsync(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    panoCache.set(id, tex);
+    return tex;
+  }
+
+  async function showPano(i) {
+    const [id, , x, y, h, pt] = PANOS[i];
+    const req = ++panoReq;
+    pload.hidden = false;
+    pload.textContent = "Загружаю панораму…";
+    try {
+      const tex = await loadPano(id);
+      if (req !== panoReq || mode !== "walk") return;
+      sphere.material.map = tex;
+      sphere.material.needsUpdate = true;
+      sphere.visible = true;
+      if (model) model.visible = false;
+      const p = new THREE.Vector3(x, 1.55, -y), a = h * Math.PI / 180, b = pt * Math.PI / 180;
+      sphere.position.copy(p);
+      anim = null;
+      camera.position.copy(p);
+      controls.target.copy(p).add(new THREE.Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), -Math.cos(a) * Math.cos(b)).multiplyScalar(0.05));
+      camera.fov = camera.aspect < 1 ? 78 : 60;
+      camera.updateProjectionMatrix();
+      pload.hidden = true;
+    } catch (e) {
+      if (req === panoReq) pload.textContent = "Не удалось загрузить панораму";
+    }
+  }
+
+  function setMode(m) {
+    mode = m;
+    document.getElementById("m-model").setAttribute("aria-pressed", m === "model");
+    document.getElementById("m-walk").setAttribute("aria-pressed", m === "walk");
+    if (m === "model") {
+      panoReq++; pload.hidden = true;
+      sphere.visible = false;
+      if (model) model.visible = true;
+      camera.position.set(CENTER.x + 3.5, 16.5, CENTER.z + 8.5);
+      controls.target.copy(CENTER);
+    }
+    controls.enableZoom = m === "model";
+    controls.enablePan = m === "model";
+    controls.rotateSpeed = m === "model" ? 0.8 : -0.35;
+    controls.minDistance = m === "model" ? 1.5 : 0;
+    controls.maxDistance = m === "model" ? 30 : Infinity;
+    controls.maxPolarAngle = m === "model" ? Math.PI * 0.47 : Math.PI;
+    document.getElementById("hint").textContent = m === "model"
+      ? "Крутите пальцем или мышью · щипок или колесо — приблизить"
+      : "Ведите пальцем, чтобы осмотреться · колесо — приблизить · точки внизу";
+    renderChips();
+    if (m === "model") modelView(0); else showPano(0);
+  }
+
+  function renderChips() {
+    const nav = document.getElementById("chips");
+    const items = mode === "model"
+      ? ROOMS.map((r, i) => `<button data-i="${i}" aria-pressed="${i === 0}">${r[0]}${r[1] ? `<span>${r[1]}</span>` : ""}</button>`)
+      : PANOS.map((v, i) => `<button data-p="${i}" aria-pressed="${i === 0}">${v[1]}</button>`);
+    nav.innerHTML = items.join("");
+    nav.scrollLeft = 0;
+  }
+
+  document.getElementById("chips").addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    for (const x of document.querySelectorAll("#chips button")) x.setAttribute("aria-pressed", x === b);
+    if (b.dataset.p) showPano(+b.dataset.p); else modelView(+b.dataset.i);
+  });
+  document.getElementById("m-model").addEventListener("click", () => setMode("model"));
+  document.getElementById("m-walk").addEventListener("click", () => setMode("walk"));
+  addEventListener("keydown", e => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const bs = [...document.querySelectorAll("#chips button")];
+    const i = bs.findIndex(b => b.getAttribute("aria-pressed") === "true");
+    const n = bs[(i + (e.key === "ArrowRight" ? 1 : bs.length - 1)) % bs.length];
+    n.click(); n.scrollIntoView({ inline: "nearest", block: "nearest" });
+  });
+  renderer.domElement.addEventListener("wheel", e => {
+    if (mode !== "walk") return;
+    e.preventDefault();
+    camera.fov = Math.max(30, Math.min(95, camera.fov + e.deltaY * 0.03));
+    camera.updateProjectionMatrix();
+  }, { passive: false });
+  new MutationObserver(() => { scene.background = bgColor(); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+  const bar = document.querySelector("#bar i"), pct = document.getElementById("pct");
+  const pload = document.getElementById("pload");
+  Promise.all([
+    new Promise((ok, fail) => new GLTFLoader().load(MODEL_URL, ok, ev => {
+      const total = ev.total || 14118884;
+      bar.style.width = Math.min(100, ev.loaded / total * 100) + "%";
+      pct.textContent = (ev.loaded / 1048576).toFixed(1) + " из " + (total / 1048576).toFixed(1) + " МБ";
+    }, fail)),
+  ]).then(([gltf]) => {
+    model = gltf.scene;
+    gltf.scene.traverse(o => {
+      if (o.isMesh) {
+        o.castShadow = true; o.receiveShadow = true;
+        const m = o.material;
+        if (m && m.transparent) { o.castShadow = false; m.depthWrite = false; }
+      }
+    });
+    ceiling = gltf.scene.getObjectByName("CEILING");
+    if (ceiling) ceiling.visible = false;  // the model is a dollhouse; inside views come from panoramas
+    scene.add(gltf.scene);
+    document.getElementById("load").remove();
+    camera.position.set(CENTER.x + 3.5, 16.5, CENTER.z + 8.5);
+    controls.target.copy(CENTER);
+    size();
+    setMode("model");
+  }).catch(err => {
+    document.getElementById("load").textContent = "Не удалось загрузить модель: " + err.message;
+  });
+
+  const ease = t => t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  renderer.setAnimationLoop(now => {
+    if (anim) {
+      const k = Math.min(1, (now - anim.s) / anim.ms), e = ease(k);
+      camera.position.lerpVectors(anim.p0, anim.p1, e);
+      controls.target.lerpVectors(anim.t0, anim.t1, e);
+      camera.fov = anim.f0 + (anim.f1 - anim.f0) * e;
+      camera.updateProjectionMatrix();
+      if (k === 1) anim = null;
+    }
+    controls.update();
+    renderer.render(scene, camera);
+  });
+}
+</script>
+</body>
+</html>
