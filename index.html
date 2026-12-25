@@ -25,7 +25,17 @@ canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
 #bar i{display:block;height:100%;width:0;background:var(--acc)}
 #pload{position:absolute;left:50%;top:16px;transform:translateX(-50%);background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:14px;color:var(--ink)}
 #pload[hidden],#load[hidden]{display:none}
-#hint{position:absolute;left:20px;bottom:12px;font-size:13px;color:var(--mute);pointer-events:none}
+#hint{position:absolute;left:20px;right:20px;bottom:12px;width:fit-content;font-size:14px;line-height:1.35;color:var(--ink);background:var(--chip);border:1px solid var(--line);border-radius:12px;padding:8px 14px;pointer-events:none}
+#hint[hidden],#info[hidden]{display:none}
+#dims{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#dims path{fill:none;stroke:#fff;stroke-width:1.5;stroke-linejoin:round;opacity:.75}
+#dims path.m{stroke:#ffb14a;stroke-width:3;opacity:1}
+#dims rect{fill:#231d17;stroke:#ffb14a}
+#dims text{fill:#fff;font:700 15px Manrope,sans-serif;text-anchor:middle;dominant-baseline:central}
+#info{pointer-events:none;position:absolute;left:20px;bottom:12px;max-width:min(380px,calc(100% - 40px));background:var(--chip);border:1px solid var(--line);border-radius:14px;padding:12px 52px 14px 16px;font-size:14px;line-height:1.45}
+#info b{display:block;font-weight:500;font-size:15px}
+#info strong{display:block;font-size:22px;line-height:1.25;color:var(--acc);margin:2px 0 4px}
+#info button{pointer-events:auto;position:absolute;right:4px;top:4px;width:44px;height:44px;border:0;background:none;color:var(--ink);font-size:24px;cursor:pointer}
 nav{display:flex;gap:8px;overflow-x:auto;padding:12px 20px 16px;scroll-snap-type:x mandatory;border-top:1px solid var(--line)}
 nav button{flex:none;scroll-snap-align:start;border:1px solid var(--line);background:var(--chip);color:var(--ink);font:500 15px Manrope,sans-serif;height:44px;padding:0 16px;border-radius:12px;cursor:pointer;white-space:nowrap}
 nav button span{color:var(--mute);font-weight:300;margin-left:6px}
@@ -45,6 +55,8 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   <div id="stage">
     <div id="load" hidden><div>Загружаю 3D-модель…<div id="bar"><i></i></div><div id="pct"></div></div></div>
     <div id="pload" hidden></div>
+    <svg id="dims" aria-hidden="true"></svg>
+    <div id="info" role="status" hidden></div>
     <div id="hint">Крутите пальцем или мышью · щипок или колесо — приблизить</div>
   </div>
   <nav id="chips" aria-label="Комнаты"></nav>
@@ -122,6 +134,147 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
   const maxTex = renderer.capabilities.maxTextureSize;
   const PANO_DIR = (maxTex >= 6144 && Math.min(screen.width, screen.height) >= 700) ? "pano/" : "pano/s/";
   const panoCache = new Map();
+  // sizes: ids/Pxx.png tells which item every point of the panorama shows, dims.json holds the items and their real boxes
+  const dimsReady = fetch("dims.json").then(r => r.json()).catch(() => null);
+  const idCache = new Map(), svg = document.getElementById("dims"), info = document.getElementById("info"), hint = document.getElementById("hint");
+  const IW = 2048, IH = 1024;
+  let ids = null, sel = 0, hover = 0, eye = new THREE.Vector3();
+  const mark = new THREE.Mesh(sphereGeo, new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false,
+    uniforms: { t: { value: null }, sel: { value: 0 }, hov: { value: 0 } },
+    vertexShader: "varying vec2 u; void main(){ u = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
+    fragmentShader: `uniform sampler2D t; uniform float sel, hov; varying vec2 u;
+      float at(vec2 c, float id){ return step(abs(texelFetch(t, ivec2(mod(c.x, ${IW}.), clamp(c.y, 0., ${IH - 1}.)), 0).r * 255. - id), .5); }
+      float soft(float id){ vec2 p = vec2(u.x * ${IW}., (1. - u.y) * ${IH}.) - .5, i = floor(p), f = p - i;
+        return id < .5 ? 0. : mix(mix(at(i, id), at(i + vec2(1, 0), id), f.x), mix(at(i + vec2(0, 1), id), at(i + 1., id), f.x), f.y); }
+      void main(){ gl_FragColor = vec4(1., .69, .29, max(soft(sel) * .26, soft(hov) * .14)); }` }));
+  mark.rotation.y = sphere.rotation.y; mark.renderOrder = 1; mark.visible = false;
+  scene.add(mark);
+
+  async function loadIds(id) {
+    if (!idCache.has(id)) {
+      const D = await dimsReady, res = await fetch("ids/" + id + ".png");
+      if (!D || !res.ok) return null;
+      const c = document.createElement("canvas"); c.width = IW; c.height = IH;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(await createImageBitmap(await res.blob(), { colorSpaceConversion: "none" }), 0, 0);
+      const px = g.getImageData(0, 0, IW, IH).data, a = new Uint8Array(IW * IH);
+      for (let i = 0; i < a.length; i++) a[i] = px[i * 4];
+      const tex = new THREE.DataTexture(a, IW, IH, THREE.RedFormat); tex.unpackAlignment = 1; tex.needsUpdate = true;
+      idCache.set(id, { a, tex, items: D.panos[id].map(k => D.items[k]) });
+    }
+    return idCache.get(id);
+  }
+
+  function pick(e) {
+    const r = renderer.domElement.getBoundingClientRect(), k = Math.tan(camera.fov * Math.PI / 360);
+    const d = new THREE.Vector3(((e.clientX - r.left) / r.width * 2 - 1) * k * camera.aspect, (1 - (e.clientY - r.top) / r.height * 2) * k, -1)
+      .applyQuaternion(camera.quaternion).normalize();
+    const x = Math.floor((Math.atan2(d.x, -d.z) / (2 * Math.PI) + 0.5) * IW) % IW, y = Math.min(IH - 1, Math.floor((0.5 - Math.asin(d.y) / Math.PI) * IH));
+    return ids.a[y * IW + x];
+  }
+
+  // sockets, spots and taps are tiny on screen: a tap right beside one counts as a tap on it
+  const tiny = i => { const it = i && ids.items[i]; return it && it.b && it.b.length === 4 && Math.max(it.z[1] - it.z[0], ...it.b.map(p => Math.hypot(p[0] - it.b[0][0], p[1] - it.b[0][1]))) < 0.36; };
+  function pickNear(e) {
+    const first = pick(e), R = e.pointerType === "mouse" ? 6 : 16;
+    if (tiny(first)) return first;
+    for (let r = 4; r <= R; r += 4) for (let a = 0; a < 8; a++) {
+      const i = pick({ clientX: e.clientX + r * Math.cos(a * Math.PI / 4), clientY: e.clientY + r * Math.sin(a * Math.PI / 4) });
+      if (tiny(i)) return i;
+    }
+    return first;
+  }
+  const nb = t => t.replace(/ (мм|м²)/g, "\u00a0$1").replace(/ × /g, "\u00a0×\u00a0");
+  function select(i) {
+    sel = i; mark.material.uniforms.sel.value = i;
+    const it = i && ids.items[i];
+    info.hidden = !it; hint.hidden = !!it;
+    info.replaceChildren();
+    if (!it) return;
+    const add = (tag, text) => { const n = document.createElement(tag); n.textContent = text; info.append(n); return n; };
+    add("b", it.t); if (it.s) add("strong", nb(it.s));
+    for (const l of it.l) if (!(l.startsWith("Ширина") && it.n)) add("div", nb(l));
+    const x = add("button", "×"); x.setAttribute("aria-label", "Закрыть"); x.onclick = () => select(0);
+  }
+
+  const mm = v => { v = v * 1000 + 0.01; const s = v >= 100 ? 10 : 5; return Math.max(s, Math.round(v / s) * s); };
+  // frame and dimension lines, drawn from the exact point the panorama was shot from
+  function drawDims() {
+    const it = sel && ids && mode === "walk" && ids.items[sel];
+    if (!it || !it.b) { if (svg.firstChild) svg.replaceChildren(); return; }
+    const w = stage.clientWidth, h = stage.clientHeight, q = camera.quaternion.clone().invert(), f = h / 2 / Math.tan(camera.fov * Math.PI / 360), NEAR = 0.05;
+    const view = p => new THREE.Vector3(p[0], p[2], -p[1]).sub(eye).applyQuaternion(q);
+    const scr = v => [w / 2 - v.x / v.z * f, h / 2 + v.y / v.z * f];
+    const seg = (a, b) => {
+      let A = view(a), B = view(b);
+      if (A.z > -NEAR && B.z > -NEAR) return null;
+      if (A.z > -NEAR) A = A.lerp(B, (A.z + NEAR) / (A.z - B.z)); else if (B.z > -NEAR) B = B.lerp(A, (B.z + NEAR) / (B.z - A.z));
+      return [A, B];
+    };
+    const path = (s, c) => s ? `<path${c ? ' class="m"' : ""} d="M${scr(s[0]).map(n => n.toFixed(1))}L${scr(s[1]).map(n => n.toFixed(1))}"/>` : "";
+    const [z0, z1] = it.z, b = it.b, H = z1 - z0, at = (p, z) => [p[0], p[1], z], len = (p, r) => Math.hypot(p[0] - r[0], p[1] - r[1]);
+    const thin = b.length === 4 && Math.min(len(b[0], b[1]), len(b[1], b[2])) < 0.06, groups = [];
+    let out = "";
+    if (it.d && !thin) {  // round things: two rings, a diameter across the view and the height
+      const cx = (b[0][0] + b[2][0]) / 2, cy = (b[0][1] + b[2][1]) / 2, R = len(b[0], b[1]) / 2, a = Math.atan2(cy + eye.z, cx - eye.x) + Math.PI / 2;
+      const on = (t, z) => [cx + R * Math.cos(t), cy + R * Math.sin(t), z];
+      for (const z of H > 0.03 ? [z0, z1] : [z0]) for (let i = 0; i < 48; i++) out += path(seg(on(i * Math.PI / 24, z), on((i + 1) * Math.PI / 24, z)));
+      const zd = Math.abs(eye.y - z0) < Math.abs(eye.y - z1) || H > 1.2 && z0 > 1 ? z0 : z1;
+      groups.push(["Ø" + mm(2 * R), [[on(a, zd), on(a + Math.PI, zd)]]]);
+      if (H > 0.1) groups.push([mm(H), [[on(a, z0), on(a, z1)], [on(a + Math.PI, z0), on(a + Math.PI, z1)]]]);
+    } else {
+      const sides = b.length === 2 ? [[[b[0], b[1]]]] : [[[b[0], b[1]], [b[3], b[2]]], [[b[1], b[2]], [b[0], b[3]]]], zs = H > 0.001 ? [z0, z1] : [z0];
+      const long = Math.max(...sides.map(s => len(...s[0])));
+      for (const s of sides) {
+        const E = s.flatMap(([p, r]) => zs.map(z => [at(p, z), at(r, z)])), L = len(...s[0]);
+        E.forEach(e => out += path(seg(...e)));
+        if (L >= 0.06 && !((it.n || thin) && L < long)) groups.push([(it.d ? "Ø" : "") + mm(L), E]);
+      }
+      if (H > 0.001) { const E = b.map(p => [at(p, z0), at(p, z1)]); E.forEach(e => out += path(seg(...e))); if (H >= 0.03 && !it.d) groups.push([mm(H), E]); }
+    }
+    const card = [info.offsetLeft, info.offsetTop - 4, info.offsetLeft + info.offsetWidth + 4];
+    const placed = [], c = view([b.reduce((n, p) => n + p[0], 0) / b.length, b.reduce((n, p) => n + p[1], 0) / b.length, (z0 + z1) / 2]);
+    const [mx, my] = c.z < -NEAR ? scr(c) : [w / 2, h / 2], small = Math.max(H, ...b.map(p => len(p, b[0]))) / c.length() * f < 420;
+    let labels = "";
+    for (const [text, E] of groups) {
+      let best = null;
+      for (const e of E) {  // the edge with the most in view, then the nearest one
+        const s = seg(...e); if (!s) continue;
+        const pts = []; let near = 1e9;
+        for (let i = 0; i <= 24; i++) { const v = s[0].clone().lerp(s[1], i / 24), p = scr(v); near = Math.min(near, v.length()); if (p[0] > 8 && p[0] < w - 8 && p[1] > 8 && p[1] < h - 8) pts.push(p); }
+        const score = Math.round(pts.length / 5) * 100 - near;
+        if (pts.length && (!best || score > best.score)) best = { score, s, pts };
+      }
+      if (!best) continue;
+      out += path(best.s, true);
+      const W = String(text).length * 9 + 18, mid = best.pts.length >> 1;
+      // just outside the frame, sliding along the line until it is clear of the other labels
+      const spots = best.pts.map((p, i) => [p, Math.abs(i - mid)]).sort((a, b) => a[1] - b[1]).map(([p]) => {
+        const dx = p[0] - mx, dy = p[1] - my, n = Math.hypot(dx, dy) || 1, k = small ? 22 : 0;
+        return [Math.max(W / 2 + 4, Math.min(w - W / 2 - 4, p[0] + dx / n * k)), Math.max(18, Math.min(h - 18, p[1] + dy / n * k))];
+      });
+      const free = ([x, y]) => !(x - W / 2 < card[2] && x + W / 2 > card[0] && y + 14 > card[1]) && !placed.some(o => Math.abs(o[0] - x) < (o[2] + W) / 2 + 4 && Math.abs(o[1] - y) < 30);
+      let [x, y] = spots.find(free) || spots[0];
+      for (let n = 0; n < 6 && !free([x, y]); n++) y += y > h - 60 ? -32 : 32;
+      placed.push([x, y, W]);
+      labels += `<rect x="${x - W / 2}" y="${y - 13}" width="${W}" height="26" rx="13"/><text x="${x}" y="${y}">${text}</text>`;
+    }
+    svg.innerHTML = out + labels;
+  }
+
+  let down = null;
+  renderer.domElement.addEventListener("pointerdown", e => { down = e.isPrimary ? [e.clientX, e.clientY] : null; });
+  renderer.domElement.addEventListener("pointerup", e => {
+    if (down && ids && mode === "walk" && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) { const i = pickNear(e); select(i === sel ? 0 : i); }
+    down = null;
+  });
+  renderer.domElement.addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse" || !ids || mode !== "walk") return;
+    hover = e.buttons ? 0 : pick(e); mark.material.uniforms.hov.value = hover;
+    renderer.domElement.style.cursor = hover ? "pointer" : "";
+  });
+  addEventListener("keydown", e => { if (e.key === "Escape" && sel) select(0); });
   let model = null, panoReq = 0;
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -178,17 +331,19 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
   async function showPano(i) {
     const [id, , x, y, h, pt] = PANOS[i];
     const req = ++panoReq;
+    if (sel) select(0);
     pload.hidden = false;
     pload.textContent = "Загружаю панораму…";
     try {
-      const tex = await loadPano(id);
+      const [tex, idm] = await Promise.all([loadPano(id), loadIds(id).catch(() => null)]);
       if (req !== panoReq || mode !== "walk") return;
       sphere.material.map = tex;
       sphere.material.needsUpdate = true;
       sphere.visible = true;
       if (model) model.visible = false;
       const p = new THREE.Vector3(x, 1.55, -y), a = h * Math.PI / 180, b = pt * Math.PI / 180;
-      sphere.position.copy(p);
+      sphere.position.copy(p); mark.position.copy(p); eye.copy(p);
+      ids = idm; hover = 0; mark.visible = !!idm; mark.material.uniforms.t.value = idm && idm.tex; mark.material.uniforms.hov.value = 0;
       anim = null;
       camera.position.copy(p);
       controls.target.copy(p).add(new THREE.Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), -Math.cos(a) * Math.cos(b)).multiplyScalar(0.05));
@@ -206,7 +361,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
     document.getElementById("m-walk").setAttribute("aria-pressed", m === "walk");
     if (m === "model") {
       panoReq++; pload.hidden = true;
-      sphere.visible = false;
+      if (sel) select(0);
+      sphere.visible = mark.visible = false; renderer.domElement.style.cursor = "";
       if (model) model.visible = true;
       camera.position.set(CENTER.x + 3.5, 16.5, CENTER.z + 8.5);
       controls.target.copy(CENTER);
@@ -220,7 +376,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
     controls.maxPolarAngle = m === "model" ? Math.PI * 0.47 : Math.PI;
     document.getElementById("hint").textContent = m === "model"
       ? "Крутите пальцем или мышью · щипок или колесо — приблизить"
-      : "Ведите пальцем, чтобы осмотреться · колесо — приблизить · точки внизу";
+      : "Нажмите на любой предмет, стену или потолок — появятся размеры";
     renderChips();
     if (m === "model") modelView(0); else showPano(0);
   }
@@ -298,6 +454,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
       if (k === 1) anim = null;
     }
     controls.update();
+    drawDims();
     renderer.render(scene, camera);
   });
 }
